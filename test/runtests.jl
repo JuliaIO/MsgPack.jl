@@ -410,5 +410,50 @@ let err = try; pack(typemax(UInt128)); nothing; catch e; e; end
     @test !occursin(string(typemax(UInt128)), err.msg)
 end
 
+# truncated input throws an EOFError instead of reading past the end of the
+# buffer (#57, #68)
+@testset "truncated input" begin
+    values = Any[
+        "abc",                                           # fixstr
+        repeat("z", 100),                                # str8
+        repeat("y", 300),                                # str16
+        repeat("x", 70_000),                             # str32
+        ByteVec(rand(UInt8, 3)),                         # bin8
+        ByteVec(rand(UInt8, 300)),                       # bin16
+        ByteVec(rand(UInt8, 70_000)),                    # bin32
+        MsgPack.Extension(1, rand(UInt8, 4)),            # fixext4
+        MsgPack.Extension(2, rand(UInt8, 10)),           # ext8
+        [1, "two", 3.0, nothing, true],                  # array
+        Dict("a" => repeat("z", 100), "b" => [1, 2]),    # map (the example in #68)
+        (a = UInt16(300), b = -40_000, c = Float32(1.5)),
+    ]
+    for value in values
+        bytes = pack(value)
+        stop = length(bytes) - 1
+        # every prefix of the small payloads, both ends of the large ones
+        cuts = stop < 400 ? (0:stop) : unique([0:300; (stop - 300):stop])
+        for n in cuts
+            @test_throws EOFError unpack(bytes[1:n])
+        end
+    end
+
+    # typed unpacking into strings, symbols and binary
+    @test_throws EOFError unpack(pack("abcdef")[1:4], String)
+    @test_throws EOFError unpack(pack("abcdef")[1:4], Symbol)
+    @test_throws EOFError unpack(pack(ByteVec(rand(UInt8, 6)))[1:4], ByteVec)
+
+    # the reproducer from #57: a str32 header that claims ~90 MB
+    @test_throws EOFError unpack(UInt8[0xdb, 0x05, 'a', 'b', 'c', 'd', 'e'])
+
+    # generic `IO` fallback (IOStream)
+    for value in (Dict("a" => repeat("z", 100)), ByteVec(rand(UInt8, 300)), MsgPack.Extension(3, rand(UInt8, 10)))
+        mktemp() do path, io
+            write(io, pack(value)[1:10])
+            close(io)
+            @test_throws EOFError open(unpack, path)
+        end
+    end
+end
+
 using Aqua
 Aqua.test_all(MsgPack; ambiguities=false)
