@@ -372,7 +372,7 @@ unpack_format(io, ::Str16Format, ::Type{T}) where {T} = _unpack_string(io, ntoh(
 unpack_format(io, ::Str32Format, ::Type{T}) where {T} = _unpack_string(io, ntoh(read(io, UInt32)), T)
 unpack_format(io, f::StrFixFormat, ::Type{T}) where {T} = _unpack_string(io, xor(f.byte, magic_byte_min(StrFixFormat)), T)
 
-_unpack_string(io, n, ::Type{T}) where {T} = from_msgpack(T, String(read(io, n)))
+_unpack_string(io, n, ::Type{T}) where {T} = from_msgpack(T, String(_read_exactly(io, n)))
 _unpack_string(io, n, ::Type{T}) where {T<:Skip} = (skip(io, n); T())
 
 # Below is a nice optimization we can apply when `io` wraps an indexable byte
@@ -381,6 +381,8 @@ _unpack_string(io, n, ::Type{T}) where {T<:Skip} = (skip(io, n); T())
 # this package, this trick can be traced back to Jacob Quinn's magnificent
 # JSON3.jl!
 function _unpack_string(io::Base.GenericIOBuffer, n, ::Type{T}) where {T}
+    # never point past the end of the buffer if the input is truncated
+    bytesavailable(io) >= n || throw(EOFError())
     result = from_msgpack(T, PointerString(pointer(io.data, io.ptr), n))
     skip(io, n)
     return result
@@ -409,7 +411,7 @@ unpack_format(io, ::Bin8Format, ::Type{T}) where {T} = _unpack_binary(io, read(i
 unpack_format(io, ::Bin16Format, ::Type{T}) where {T} = _unpack_binary(io, ntoh(read(io, UInt16)), T)
 unpack_format(io, ::Bin32Format, ::Type{T}) where {T} = _unpack_binary(io, ntoh(read(io, UInt32)), T)
 
-_unpack_binary(io, n, ::Type{T}) where {T} = from_msgpack(T, read(io, n))
+_unpack_binary(io, n, ::Type{T}) where {T} = from_msgpack(T, _read_exactly(io, n))
 _unpack_binary(io, n, ::Type{T}) where {T<:Skip} = (skip(io, n); T())
 
 #####
@@ -584,13 +586,20 @@ unpack_format(io, ::Ext32Format, ::Type{T}) where {T} = _unpack_extension(io, nt
 
 function _unpack_extension(io, n, ::Type{T}) where {T}
     type = read(io, Int8)
-    data = read(io, n)
+    data = _read_exactly(io, n)
     return from_msgpack(T, Extension(type, data))
 end
 
 #####
 ##### utilities
 #####
+
+# `read(io, n)` silently returns fewer than `n` bytes when `io` runs out
+function _read_exactly(io, n)
+    bytes = read(io, n)
+    length(bytes) == n || throw(EOFError())
+    return bytes
+end
 
 @noinline function invalid_unpack(io, byte, m, T)
     error("invalid byte $(repr(byte)) encountered in $(io) attempting to read a MsgPack $(m) into a Julia $(T) at position $(position(io))")
